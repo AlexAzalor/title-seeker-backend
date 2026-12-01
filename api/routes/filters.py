@@ -589,7 +589,7 @@ def get_top_movies_by_specification(
     lang: s.Language = s.Language.UK,
     db: Session = Depends(get_db),
 ):
-    """Get 10 random movies from a random specification that has at least 10 movies (with percentage_match = 100)"""
+    """Get up to 10 base or standalone movies from a random specification (with percentage_match = 100)."""
 
     specification = db.scalar(
         sa.select(m.Specification)
@@ -614,6 +614,7 @@ def get_top_movies_by_specification(
                 movie_specifications.c.specification_id == specification.id,
                 movie_specifications.c.percentage_match == 100.0,
                 m.Movie.is_deleted.is_(False),
+                sa.or_(m.Movie.relation_type == s.RelatedMovie.BASE.value, m.Movie.relation_type.is_(None)),
             )
             .options(
                 selectinload(m.Movie.translations),
@@ -698,7 +699,7 @@ def get_top_movies_by_keyword(
     lang: s.Language = s.Language.UK,
     db: Session = Depends(get_db),
 ):
-    """Get 10 random movies from a random keyword that has at least 10 movies (with percentage_match = 100)"""
+    """Get up to 10 base or standalone movies from a random keyword (with percentage_match = 100)."""
 
     keyword = db.scalar(
         sa.select(m.Keyword)
@@ -723,6 +724,7 @@ def get_top_movies_by_keyword(
                 movie_keywords.c.keyword_id == keyword.id,
                 movie_keywords.c.percentage_match == 100.0,
                 m.Movie.is_deleted.is_(False),
+                sa.or_(m.Movie.relation_type == s.RelatedMovie.BASE.value, m.Movie.relation_type.is_(None)),
             )
             .options(
                 selectinload(m.Movie.translations),
@@ -807,7 +809,7 @@ def get_top_movies_by_visual_profile(
     lang: s.Language = s.Language.UK,
     db: Session = Depends(get_db),
 ):
-    """Get 10 random movies from a random visual profile category where all 6 ratings are 5"""
+    """Get up to 10 base or standalone movies from a category where all 6 visual profile ratings are 5."""
 
     category = db.scalar(
         sa.select(m.VisualProfileCategory)
@@ -832,6 +834,7 @@ def get_top_movies_by_visual_profile(
                 m.VisualProfile.category_id == category.id,
                 m.VisualProfile.id.in_(_perfect_visual_profile_ids()),
                 m.Movie.is_deleted.is_(False),
+                sa.or_(m.Movie.relation_type == s.RelatedMovie.BASE.value, m.Movie.relation_type.is_(None)),
             )
             .options(
                 selectinload(m.Movie.translations),

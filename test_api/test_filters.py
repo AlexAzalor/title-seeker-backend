@@ -1,14 +1,76 @@
 import sqlalchemy as sa
+import pytest
 
 from fastapi import status
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 from app import models as m
 from app import schema as s
+from app.models.movie_filters.movie_keywords import movie_keywords
+from app.models.movie_filters.movie_specifications import movie_specifications
 
 from config import config
 
 CFG = config()
+
+
+@pytest.mark.parametrize("filter_type", ["specification", "keyword", "visual-profile"])
+def test_top_movies_only_include_base_and_standalone(
+    filter_type: str, client: TestClient, db: Session, auth_user_owner: m.User
+):
+    movies = list(db.scalars(sa.select(m.Movie).order_by(m.Movie.id).limit(12)).all())
+    assert len(movies) == 12
+    for movie in movies:
+        movie.relation_type = s.RelatedMovie.SEQUEL.value
+        movie.is_deleted = False
+    movies[0].relation_type = s.RelatedMovie.BASE.value
+    movies[1].relation_type = None
+    movies[2].relation_type = None
+    movies[2].is_deleted = True
+
+    if filter_type in ("specification", "keyword"):
+        excluded_keys = ("rewatch", "didnt-watch", "ordinary-world", "franchise")
+        item: m.Specification | m.Keyword | None
+        if filter_type == "specification":
+            table = movie_specifications
+            id_column = table.c.specification_id
+            db.execute(sa.update(m.Specification).values(movie_count=0))
+            item = db.scalar(
+                sa.select(m.Specification).where(m.Specification.key.not_in(excluded_keys)).order_by(m.Specification.id)
+            )
+        else:
+            table = movie_keywords
+            id_column = table.c.keyword_id
+            db.execute(sa.update(m.Keyword).values(movie_count=0))
+            item = db.scalar(sa.select(m.Keyword).where(m.Keyword.key.not_in(excluded_keys)).order_by(m.Keyword.id))
+        assert item
+        item.movie_count = 10
+        db.execute(sa.delete(table).where(id_column == item.id))
+        db.execute(
+            table.insert(),
+            [{"movie_id": movie.id, id_column.name: item.id, "percentage_match": 100.0} for movie in movies],
+        )
+    else:
+        db.execute(sa.update(m.VisualProfileRating).values(rating=0))
+        category = db.scalar(sa.select(m.VisualProfileCategory).order_by(m.VisualProfileCategory.id))
+        criteria = list(db.scalars(sa.select(m.VisualProfileCategoryCriterion).limit(6)).all())
+        assert category and len(criteria) == 6
+        for movie in movies:
+            profile = m.VisualProfile(movie_id=movie.id, user_id=auth_user_owner.id, category_id=category.id)
+            profile.ratings = [m.VisualProfileRating(criterion_id=criterion.id, rating=5) for criterion in criteria]
+            db.add(profile)
+
+    db.commit()
+    url = f"/api/filters/top-movies-by-{filter_type}/"
+    response = client.get(url)
+    assert response.status_code == status.HTTP_200_OK
+    assert {movie["key"] for movie in response.json()["movies"]} == {movies[0].key, movies[1].key}
+
+    movies[0].relation_type = s.RelatedMovie.REMAKE.value
+    movies[1].relation_type = s.RelatedMovie.PREQUEL.value
+    db.commit()
+    response = client.get(url)
+    assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
 def assert_filter_audit(db: Session, movie: m.Movie, event_type: str, field: str, new_key: str, pm: float):

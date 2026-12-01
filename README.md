@@ -122,6 +122,7 @@ poetry run pytest test_flask/
   "include_specifications": [],
   "specification_threshold": 100,
   "exclude_specifications": [],
+  "exact_match": false,
   "collection_type": "base",
   "exclude_movies": ["movie-key"],
   "exclude_shared_universes": ["star-wars"]
@@ -130,9 +131,11 @@ poetry run pytest test_flask/
 
 Only `size` (16 or 32) is required. Thresholds range from 60 to 100 and default to 100;
 each is the minimum stored match percentage for an individual selected genre or specification,
-inclusive. As in super search's default mode, a movie is included if it matches **any** selected
-genre or specification at its respective threshold. Empty include lists add no filter; exclusions
-always apply. `exclude_movies` contains movie keys (excluding the selected movie and its collection
+inclusive. By default, a movie is included if it matches **any** selected genre or specification
+at its respective threshold. Set `exact_match` to `true` to require a match in each non-empty
+category, as in super search: selections within each category still use OR, and movies may have
+additional genres or specifications. Empty include lists add no filter; exclusions always apply.
+`exclude_movies` contains movie keys (excluding the selected movie and its collection
 members); `exclude_shared_universes` contains shared-universe keys (for example, `star-wars`) and
 excludes all movies assigned to any selected universe. Omit `collection_type` for no collection
 filter. `base` selects designated collection bases, while `standalone` excludes collection

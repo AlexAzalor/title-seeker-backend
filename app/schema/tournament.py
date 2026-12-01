@@ -18,7 +18,7 @@ class TournamentCollectionType(str, Enum):
 class MovieTournamentIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    size: Literal[16, 32]
+    size: Literal[16, 32, 64, 128, 256]
     include_genres: list[TournamentKey] = Field(default_factory=list)
     exclude_genres: list[TournamentKey] = Field(default_factory=list)
     genre_threshold: float = Field(
@@ -36,6 +36,10 @@ class MovieTournamentIn(BaseModel):
         le=100,
         allow_inf_nan=False,
         description="Minimum stored match percentage for each included specification.",
+    )
+    exact_match: bool = Field(
+        default=False,
+        description="Require a match in each non-empty category; multiple selections within a category use OR.",
     )
     collection_type: TournamentCollectionType | None = None
     exclude_movies: list[TournamentKey] = Field(default_factory=list)

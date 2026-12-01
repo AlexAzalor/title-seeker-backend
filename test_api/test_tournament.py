@@ -118,7 +118,8 @@ def test_existing_movie_list_preview(tournament_client: TestClient):
     assert all(movie.title.startswith("Movie ") and movie.main_genre and movie.rating == 0 for movie in data.items)
 
 
-def test_filtered_query_compiles_for_postgresql():
+@pytest.mark.parametrize("exact_match", [False, True])
+def test_filtered_query_compiles_for_postgresql(exact_match):
     settings = s.MovieTournamentIn(
         size=16,
         include_genres=["genre-0", "genre-1"],
@@ -127,6 +128,7 @@ def test_filtered_query_compiles_for_postgresql():
         exclude_specifications=["spec-1"],
         exclude_movies=["movie-0"],
         collection_type=s.TournamentCollectionType.STANDALONE,
+        exact_match=exact_match,
     )
     sql = str(tournament_query(settings).compile(dialect=postgresql.dialect()))
     assert "count(*) OVER ()" in sql
@@ -242,6 +244,63 @@ def test_super_search_exact_match_behavior_is_preserved(tournament_client):
     response = tournament_client.get("/api/movies/super-search/", params=params)
     assert response.status_code == 200
     assert {movie["key"] for movie in response.json()["items"]} == {f"movie-{i}" for i in range(16)}
+
+
+@pytest.mark.parametrize(
+    ("genres", "specifications", "exact_match", "expected"),
+    [
+        (["genre-3"], ["spec-3"], False, set(range(40))),
+        (["genre-3"], ["spec-3"], True, set(range(32, 40))),
+        (["genre-0", "genre-3"], ["spec-3", "spec-4"], True, set(range(16)) | set(range(32, 40))),
+        (["genre-3", "genre-4"], [], True, set(range(16, 40))),
+        ([], ["spec-3", "spec-4"], True, set(range(16)) | set(range(32, 40))),
+        ([], [], True, set(range(40))),
+        (["missing"], ["spec-3"], True, set()),
+    ],
+)
+def test_tournament_exact_match(tournament_client, genres, specifications, exact_match, expected):
+    settings = {
+        "include_genres": genres,
+        "include_specifications": specifications,
+        "genre_threshold": 60,
+        "specification_threshold": 60,
+        "exact_match": exact_match,
+    }
+    response = post_pool(tournament_client, **settings)
+    if len(expected) < 16:
+        assert response.status_code == 400
+        assert response.json()["detail"]["available_movies"] == len(expected)
+    else:
+        assert response.status_code == 200
+        assert response.json()["total"] == len(expected)
+        assert {movie["key"] for movie in response.json()["movies"]} <= {f"movie-{i}" for i in expected}
+
+    params = [("lang", "en"), ("size", "100"), ("exact_match", str(exact_match).lower())]
+    params += [("genre", f"{key}(60,100)") for key in genres if key != "missing"]
+    params += [("specification", f"{key}(60,100)") for key in specifications]
+    if "missing" not in genres:
+        search = tournament_client.get("/api/movies/super-search/", params=params)
+        assert search.status_code == 200
+        assert {item["key"] for item in search.json()["items"]} == {f"movie-{i}" for i in expected}
+
+
+def test_exact_match_respects_thresholds_and_exclusions(tournament_client):
+    settings = {
+        "include_genres": ["genre-3"],
+        "include_specifications": ["spec-3"],
+        "genre_threshold": 60,
+        "specification_threshold": 60,
+        "exact_match": True,
+    }
+    response = post_pool(tournament_client, **{**settings, "genre_threshold": 60.1})
+    assert response.status_code == 400
+    assert response.json()["detail"]["available_movies"] == 0
+    response = post_pool(tournament_client, **{**settings, "specification_threshold": 60.1})
+    assert response.status_code == 400
+    assert response.json()["detail"]["available_movies"] == 0
+    response = post_pool(tournament_client, **settings, exclude_genres=["genre-4"])
+    assert response.status_code == 400
+    assert response.json()["detail"]["available_movies"] == 0
 
 
 def test_combined_filters_and_exclusions(tournament_client):

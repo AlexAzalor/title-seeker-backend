@@ -44,14 +44,17 @@ def tournament_query(settings: s.MovieTournamentIn):
     query = sa.select(m.Movie, sa.func.count().over().label("total")).options(
         selectinload(m.Movie.translations), selectinload(m.Movie.ratings)
     )
-    include_conditions = [
-        genre_match_condition(key, settings.genre_threshold, 100) for key in settings.include_genres
-    ] + [
+    genre_conditions = [genre_match_condition(key, settings.genre_threshold, 100) for key in settings.include_genres]
+    specification_conditions = [
         specification_match_condition(key, settings.specification_threshold, 100)
         for key in settings.include_specifications
     ]
+    include_conditions = [
+        sa.or_(*conditions) for conditions in (genre_conditions, specification_conditions) if conditions
+    ]
     if include_conditions:
-        query = query.where(sa.or_(*include_conditions))
+        logical_op = sa.and_ if settings.exact_match else sa.or_
+        query = query.where(logical_op(*include_conditions))
     if settings.exclude_genres:
         query = query.where(~m.Movie.genres.any(m.Genre.key.in_(settings.exclude_genres)))
     if settings.exclude_specifications:
