@@ -73,6 +73,14 @@ Include, where applicable:
 
 Keep this section concise and based on the actual implementation. Do not invent API fields, error codes, or behavior. Omit this section for backend-only changes that have no frontend impact.
 
+## Code Documentation
+
+- When introducing a new function, method, utility, configuration, or setting that implements complex, non-obvious, or project-specific behavior, ALWAYS include a descriptive docstring.
+- The documentation MUST briefly explain its purpose, important behavior, and include a practical usage example.
+- Document relevant parameters, return values, exceptions, and constraints where necessary.
+- Do not add documentation to trivial or self-explanatory code. Focus on explaining behavior that cannot be easily understood from the implementation alone.
+- Keep documentation concise and update it whenever the documented behavior changes.
+
 ## Restrictions
 
 - Do not install, remove, or upgrade dependencies without explicit approval.
