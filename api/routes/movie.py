@@ -10,6 +10,7 @@ from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Qu
 
 from sqlalchemy.orm import Session, selectinload
 
+from app.services.poster_colors import movie_colors
 from api.controllers.create_movie import (
     add_image_to_s3_bucket,
     delete_image_from_s3_bucket,
@@ -349,6 +350,7 @@ def super_search_movies(
                 key=movie.key,
                 title=movie.get_title(lang),
                 poster=movie.poster,
+                poster_colors=movie.harmonized_poster_colors,
                 # TODO: fix none release date
                 release_date=movie.release_date if movie.release_date else datetime.now(),
                 duration=movie.formatted_duration(lang.value),
@@ -640,6 +642,7 @@ def create_movie(
         # Flush need to get new_movie ID but not commit new data to DB, for rollback (in case of error)
         db.flush()
 
+        new_movie.poster_colors = movie_colors.from_upload(file.file)
         if CFG.ENV == "production":
             file_name = f"{new_movie.id}_{file.filename}"
             new_movie.poster = file_name
@@ -1708,6 +1711,7 @@ def change_movie_poster(
     old_image = get_poster_metadata(old_poster, UPLOAD_DIRECTORY)
 
     try:
+        movie.poster_colors = movie_colors.from_upload(file.file)
         # Unique name per version, so Next.js image cache is not reused
         file.filename = get_versioned_poster_filename(old_poster, file.filename)
         if CFG.ENV == "production":

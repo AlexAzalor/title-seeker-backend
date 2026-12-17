@@ -4,6 +4,7 @@ import os
 import app.models as m
 from sqlalchemy.orm import Session
 from app.database import get_db
+from app.services.poster_colors import movie_colors
 
 file_router = APIRouter(prefix="/file", tags=["Files"])
 
@@ -26,6 +27,7 @@ async def upload_poster(movie_id: int, file: UploadFile = File(...), db: Session
     file_name = f"{movie_id}_{file.filename}"
     file_location = f"{UPLOAD_DIRECTORY}{file_name}"
 
+    movie.poster_colors = movie_colors.from_upload(file.file)
     with open(file_location, "wb+") as file_object:
         file_object.write(file.file.read())
 

@@ -3,8 +3,11 @@ from functools import cached_property
 
 import sqlalchemy as sa
 from sqlalchemy import orm
+from sqlalchemy.dialects.postgresql import JSONB
 
 from app.database import db
+from app.services.poster_colors import PosterColors
+from app.schema.movie import PosterPalette
 from .movie_actors import movie_actors
 from .movie_directors import movie_directors
 from .genres.movie_genres import movie_genres
@@ -58,6 +61,10 @@ class Movie(db.Model, ModelMixin, CreatableMixin, UpdatableMixin):
     domestic_gross: orm.Mapped[int | None] = orm.mapped_column(sa.BigInteger, nullable=True)
     worldwide_gross: orm.Mapped[int | None] = orm.mapped_column(sa.BigInteger, nullable=True)
     poster: orm.Mapped[str] = orm.mapped_column(sa.String(255), nullable=True)
+
+    poster_colors: orm.Mapped[PosterColors | None] = orm.mapped_column(
+        sa.JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True
+    )
 
     # secondary= tells the ORM that a link table (also called a junction or association table) exists between two entities.
     actors: orm.Mapped[list["Actor"]] = orm.relationship(
@@ -138,6 +145,10 @@ class Movie(db.Model, ModelMixin, CreatableMixin, UpdatableMixin):
 
     def __repr__(self):
         return f"<Movie [{self.id}]: {self.translations[0].title}>"
+
+    @property
+    def harmonized_poster_colors(self) -> PosterPalette | None:
+        return PosterPalette.model_validate(self.poster_colors["harmonized"]) if self.poster_colors else None
 
     @property
     def formatted_budget(self):

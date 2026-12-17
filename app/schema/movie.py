@@ -129,7 +129,14 @@ class RecalculateSimilaritiesOut(BaseModel):
     pairs_skipped: int
 
 
+class PosterPalette(BaseModel):
+    primary: str
+    secondary: str
+    accent: str
+
+
 class MovieOut(BaseMovie):
+    poster_colors: PosterPalette | None = None
     title_en: str | None = None
 
     # Info
@@ -182,6 +189,7 @@ class MovieOut(BaseMovie):
 
 
 class MoviePreviewOut(BaseMovie):
+    poster_colors: PosterPalette | None = None
     poster: str
     release_date: datetime
     duration: str

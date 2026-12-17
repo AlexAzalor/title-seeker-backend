@@ -410,6 +410,7 @@ def test_create_movie(client: TestClient, db: Session, auth_user_owner: m.User, 
     assert response.status_code == status.HTTP_201_CREATED
     new_movie = db.scalar(sa.select(m.Movie).where(m.Movie.key == form_data.key))
     assert new_movie
+    assert new_movie.poster_colors and new_movie.poster_colors["harmonized"]
     assert new_movie.ratings
     assert new_movie.visual_profiles
 
