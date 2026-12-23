@@ -212,14 +212,18 @@ class QuickMovieList(BaseModel):
     quick_movies: list[QuickMovie]
 
 
+class PersonFilterOut(MainItemMenu):
+    avatar: str | None = None
+
+
 class MovieFiltersListOut(BaseModel):
     genres: list[GenreOut]
     subgenres: list[SubgenreOut]
     specifications: list[FilterItemOut]
     keywords: list[FilterItemOut]
     action_times: list[FilterItemOut]
-    actors: list[MainItemMenu]
-    directors: list[MainItemMenu]
+    actors: list[PersonFilterOut]
+    directors: list[PersonFilterOut]
     characters: list[MainItemMenu]
     visual_profile_categories: list[VisualProfileCategoryOut]
     shared_universes: list[BaseSharedUniverse]

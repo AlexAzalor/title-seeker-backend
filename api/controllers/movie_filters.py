@@ -7,9 +7,12 @@ from app.logger import log
 
 
 def get_people_filters(db: Session, lang: s.Language):
+    """Keep all people in the menu and limit avatar visibility by credit count.
+
+    For example, an actor with four movies remains selectable with avatar=None.
+    """
     another_lang = s.Language.EN if lang == s.Language.UK else s.Language.UK
 
-    # Actors — outerjoin so actors with 0 movies are included when min_m is None
     actor_movie_count_sq = (
         sa.select(m.Actor.id, sa.func.count(m.Movie.id).label("movie_count"))
         .outerjoin(m.Actor.movies)
@@ -31,7 +34,6 @@ def get_people_filters(db: Session, lang: s.Language):
         log(log.ERROR, "Actors [%s] not found")
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Actors not found")
 
-    # Directors — outerjoin so directors with 0 movies are included when min_m is None
     director_movie_count_sq = (
         sa.select(m.Director.id, sa.func.count(m.Movie.id).label("movie_count"))
         .outerjoin(m.Director.movies)
@@ -79,8 +81,9 @@ def get_people_filters(db: Session, lang: s.Language):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Characters not found")
 
     actors_out = [
-        s.MainItemMenu(
+        s.PersonFilterOut(
             id=actor.id,
+            avatar=actor.avatar if movie_count >= 5 else None,
             key=actor.key,
             name=actor.full_name(lang),
             another_lang_name=actor.full_name(another_lang),
@@ -90,8 +93,9 @@ def get_people_filters(db: Session, lang: s.Language):
     ]
 
     directors_out = [
-        s.MainItemMenu(
+        s.PersonFilterOut(
             id=director.id,
+            avatar=director.avatar if movie_count >= 2 else None,
             key=director.key,
             name=director.full_name(lang),
             another_lang_name=director.full_name(another_lang),

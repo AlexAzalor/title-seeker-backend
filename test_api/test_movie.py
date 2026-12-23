@@ -69,7 +69,22 @@ def test_get_movie(client: TestClient, db: Session, auth_simple_user: m.User, au
     assert owner_data.key == movie.key
 
 
+def test_super_search_page_size(client: TestClient):
+    url = "/api/movies/super-search/"
+    first = client.get(url).json()
+    expanded = client.get(url, params={"page": 1, "size": 24}).json()
+    assert first["size"] == len(first["items"]) == 12
+    assert expanded["size"] == len(expanded["items"]) == 24
+    assert expanded["items"][:12] == first["items"]
+    assert expanded["total"] == first["total"]
+    assert expanded["pages"] == (first["total"] + 23) // 24 < first["pages"]
+    assert client.get(url, params={"size": 0}).status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert client.get(url, params={"size": 101}).status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
 def test_super_search(client: TestClient, db: Session):
+    # Check filter membership across the entire fixture catalog.
+    client.params = client.params.set("size", "100")
     movies = db.scalars(sa.select(m.Movie)).all()
     assert movies
 
@@ -245,6 +260,41 @@ def test_super_search(client: TestClient, db: Session):
     assert not any(item.key == "the-shawshank-redemption" for item in drama_no_20th.items)
 
 
+def test_super_search_exclusions(client: TestClient, db: Session):
+    movies = db.scalars(sa.select(m.Movie)).all()
+    keys = {movie.key for movie in movies}
+    filters = {
+        "actor": {actor.key for movie in movies for actor in movie.actors},
+        "director": {director.key for movie in movies for director in movie.directors},
+        "character": {credit.character.key for movie in movies for credit in movie.characters},
+        "shared_universe": {movie.shared_universe.key for movie in movies if movie.shared_universe},
+        "visual_profile": {profile.category.key for movie in movies for profile in movie.visual_profiles},
+    }
+    url = "/api/movies/super-search/"
+    for field, values in filters.items():
+        selected = sorted(values)[:2]
+        assert selected
+        included = client.get(url, params={field: selected, "size": 100})
+        assert included.status_code == status.HTTP_200_OK
+        matches = {item["key"] for item in included.json()["items"]}
+        assert matches
+        excluded = client.get(url, params={f"exclude_{field}": selected, "inner_exact_match": True, "size": 100})
+        assert excluded.status_code == status.HTTP_200_OK
+        assert {item["key"] for item in excluded.json()["items"]} == keys - matches
+
+    response = client.get(
+        url,
+        params={
+            "actor": "morgan-freeman",
+            "director": "frank-darabont",
+            "exclude_actor": "morgan-freeman",
+            "exclude_director": "frank-darabont",
+        },
+    )
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json()["total"] == 0
+
+
 def test_search(client: TestClient, db: Session):
     movie = db.scalar(sa.select(m.Movie))
     assert movie
@@ -259,6 +309,17 @@ def test_search(client: TestClient, db: Session):
 
 
 def test_get_movie_filters(client: TestClient, db: Session):
+    movies = list(db.scalars(sa.select(m.Movie).limit(5)))
+    actor, other_actor = db.scalars(sa.select(m.Actor).limit(2))
+    director, other_director = db.scalars(sa.select(m.Director).limit(2))
+    actor.movies, other_actor.movies = movies, movies[:4]
+    director.movies, other_director.movies = movies[:2], movies[:1]
+    actor.avatar = "actor.jpg"
+    other_actor.avatar = "other-actor.jpg"
+    director.avatar = "director.jpg"
+    other_director.avatar = "other-director.jpg"
+    db.commit()
+
     response = client.get("/api/movies/filters/")
     assert response.status_code == status.HTTP_200_OK
     data = s.MovieFiltersListOut.model_validate(response.json())
@@ -267,8 +328,12 @@ def test_get_movie_filters(client: TestClient, db: Session):
     assert data.specifications
     assert data.keywords
     assert data.action_times
-    assert data.actors
-    assert data.directors
+    actors = {item.id: item for item in data.actors}
+    directors = {item.id: item for item in data.directors}
+    assert actors[actor.id].avatar == "actor.jpg"
+    assert actors[other_actor.id].avatar is None
+    assert directors[director.id].avatar == "director.jpg"
+    assert directors[other_director.id].avatar is None
     assert data.characters
     assert data.shared_universes
     assert data.visual_profile_categories

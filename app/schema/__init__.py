@@ -27,6 +27,7 @@ from .movie import (
     MoviesJSONFile,
     MovieOut,
     MovieFiltersListOut,
+    PersonFilterOut,
     BaseRatingCriteria,
     MoviePreviewOut,
     MoviePreCreateData,

@@ -4,6 +4,7 @@ from random import randint
 from typing import Annotated, Sequence
 
 from fastapi_pagination import Page, Params
+from fastapi_pagination.customization import CustomizedPage, UseParamsFields
 from fastapi_pagination.ext.sqlalchemy import paginate
 import sqlalchemy as sa
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, status, File, UploadFile
@@ -173,10 +174,16 @@ def get_movie(
     )
 
 
+SuperSearchPage = CustomizedPage[
+    Page[s.MoviePreviewOut],
+    UseParamsFields(size=Query(12, ge=1, le=100, description="Movies per page")),
+]
+
+
 @movie_router.get(
     "/super-search/",
     status_code=status.HTTP_200_OK,
-    response_model=Page[s.MoviePreviewOut],
+    response_model=SuperSearchPage,
     responses={status.HTTP_404_NOT_FOUND: {"description": "Movies not found"}},
 )
 def super_search_movies(
@@ -195,6 +202,11 @@ def super_search_movies(
     exclude_specification: Annotated[list[str], Query()] = [],
     exclude_keyword: Annotated[list[str], Query()] = [],
     exclude_action_time: Annotated[list[str], Query()] = [],
+    exclude_actor: Annotated[list[str], Query()] = [],
+    exclude_director: Annotated[list[str], Query()] = [],
+    exclude_character: Annotated[list[str], Query()] = [],
+    exclude_shared_universe: Annotated[list[str], Query()] = [],
+    exclude_visual_profile: Annotated[list[str], Query()] = [],
     duration: str | None = None,
     rating: str | None = None,
     visual_effects: str | None = None,
@@ -208,9 +220,8 @@ def super_search_movies(
     lang: s.Language = s.Language.UK,
     current_user: m.User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    params: Params = Depends(),
 ):
-    """Get movies by query params"""
+    """Search movies. To show more results, request page=1 with a larger size, e.g. size=24."""
 
     query = sa.select(m.Movie).options(selectinload(m.Movie.translations), selectinload(m.Movie.ratings))
 
@@ -328,6 +339,27 @@ def super_search_movies(
         for cond in get_exclude_action_time_conditions(exclude_action_time):
             query = query.where(cond)
 
+    if exclude_actor:
+        query = query.where(~m.Movie.actors.any(m.Actor.key.in_(exclude_actor)))
+
+    if exclude_director:
+        query = query.where(~m.Movie.directors.any(m.Director.key.in_(exclude_director)))
+
+    if exclude_character:
+        query = query.where(
+            ~m.Movie.characters.any(m.MovieActorCharacter.character.has(m.Character.key.in_(exclude_character)))
+        )
+
+    if exclude_shared_universe:
+        query = query.where(~m.Movie.shared_universe.has(m.SharedUniverse.key.in_(exclude_shared_universe)))
+
+    if exclude_visual_profile:
+        query = query.where(
+            ~m.Movie.visual_profiles.any(
+                m.VisualProfile.category.has(m.VisualProfileCategory.key.in_(exclude_visual_profile))
+            )
+        )
+
     is_reverse = sort_order == s.SortOrder.DESC
     if sort_by == s.SortBy.RELEASE_DATE:
         release_date = m.Movie.release_date.desc() if is_reverse else m.Movie.release_date.asc()
@@ -362,7 +394,7 @@ def super_search_movies(
             for movie in movies
         ]
 
-    return paginate(db, query, params, transformer=movie_to_custom_schema)
+    return paginate(db, query, transformer=movie_to_custom_schema)
 
 
 @movie_router.get(
