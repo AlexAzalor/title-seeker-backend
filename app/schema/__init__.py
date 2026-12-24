@@ -30,6 +30,7 @@ from .movie import (
     PersonFilterOut,
     BaseRatingCriteria,
     MoviePreviewOut,
+    SuperSearchMovieOut,
     MoviePreCreateData,
     MovieFilterField,
     ActorCharacterKey,

@@ -188,13 +188,25 @@ class MovieOut(BaseMovie):
     created_at: datetime
 
 
-class MoviePreviewOut(BaseMovie):
+class MoviePreviewBase(BaseMovie):
     poster_colors: PosterPalette | None = None
     poster: str
     release_date: datetime
     duration: str
     main_genre: str
+
+
+class MoviePreviewOut(MoviePreviewBase):
     rating: float
+
+
+class SuperSearchMovieOut(MoviePreviewBase):
+    average_rating: float
+    my_rating: float | None
+    percentage_match: dict[str, float | None] = Field(
+        default_factory=dict,
+        description="Selected comparison columns by type:key, e.g. genre:action. Unscored filters return 100 for a match and null otherwise. Missing matches for scored filters return zero.",
+    )
 
 
 class PaginationDataOut(BasePagination):

@@ -4,6 +4,7 @@ from typing import Any
 import sqlalchemy as sa
 from fastapi import status
 from fastapi.testclient import TestClient
+from fastapi_pagination import Page
 from sqlalchemy.orm import Session
 from api.controllers.create_movie import get_movies_data_from_file, remove_quick_movie
 from app import models as m
@@ -69,6 +70,115 @@ def test_get_movie(client: TestClient, db: Session, auth_simple_user: m.User, au
     assert owner_data.key == movie.key
 
 
+def test_super_search_comparison(client: TestClient, db: Session):
+    url = "/api/movies/super-search/"
+    params: dict[str, Any] = {"comparison": True, "lang": "en", "size": 100}
+    expected: dict[int, dict[str, float]] = {}
+    columns = set()
+    for kind, key, links, model in (
+        ("genre", "action", m.movie_genres, m.Genre),
+        ("genre", "drama", m.movie_genres, m.Genre),
+        ("subgenre", "superhero", m.movie_subgenres, m.Subgenre),
+        ("specification", "prison", m.movie_specifications, m.Specification),
+        ("keyword", "friendship-character-chemistry", m.movie_keywords, m.Keyword),
+        (
+            "action_time",
+            db.scalars(sa.select(m.ActionTime.key).join(m.movie_action_times)).first(),
+            m.movie_action_times,
+            m.ActionTime,
+        ),
+    ):
+        columns.add(f"{kind}:{key}")
+        params.setdefault(kind, []).append(f"{key}(0,100)")
+        for movie_id, score in db.execute(
+            sa.select(links.c.movie_id, links.c.percentage_match).join(model).where(model.key == key)
+        ):
+            expected.setdefault(movie_id, {})[f"{kind}:{key}"] = score
+
+    movies = {movie.id: movie for movie in db.scalars(sa.select(m.Movie).where(m.Movie.id.in_(expected)))}
+    for direction in ("asc", "desc"):
+        sort = {"sort_by": "percentage_match", "sort_filter": "genre:action", "sort_order": direction}
+        ordered = sorted(
+            movies, key=lambda mid: ((1 if direction == "asc" else -1) * expected[mid].get("genre:action", 0), mid)
+        )
+        for page in (1, 2):
+            response = client.get(url, params={**params, **sort, "size": 3, "page": page})
+            assert response.status_code == 200
+            data = response.json()
+            assert data["total"] == len(movies)
+            for item, mid in zip(data["items"], ordered[(page - 1) * 3 : page * 3], strict=True):
+                assert item["key"] == movies[mid].key
+                assert item["percentage_match"] == {column: expected[mid].get(column, 0) for column in columns}
+
+    durations = {movie.key: movie.duration for movie in movies.values()}
+    for field in ("title", "duration", "rating", "release_date"):
+        items = client.get(url, params={**params, "sort_by": field, "sort_order": "asc"}).json()["items"]
+        if field == "title":
+            values = [item["title"].lower() for item in items]
+        elif field == "rating":
+            values = [item["average_rating"] for item in items]
+        elif field == "duration":
+            values = [durations[item["key"]] for item in items]
+        else:
+            values = [item[field] for item in items]
+        assert values == sorted(values)
+
+    memberships = {
+        movie.key: {
+            "actor": {actor.key for actor in movie.actors},
+            "director": {director.key for director in movie.directors},
+            "character": {credit.character.key for credit in movie.characters},
+            "shared_universe": {movie.shared_universe.key} if movie.shared_universe else set(),
+            "visual_profile": {profile.category.key for profile in movie.visual_profiles},
+        }
+        for movie in db.scalars(sa.select(m.Movie))
+    }
+    selected = {
+        kind: sorted({key for row in memberships.values() for key in row[kind]})[:2]
+        for kind in next(iter(memberships.values()))
+    }
+    response = client.get(
+        url,
+        params={
+            **params,
+            **selected,
+            "sort_by": "percentage_match",
+            "sort_filter": f"actor:{selected['actor'][0]}",
+            "sort_order": "desc",
+        },
+    )
+    assert response.status_code == 200
+    items = response.json()["items"]
+    assert len(selected["actor"]) == 2
+    scores = [item["percentage_match"][f"actor:{selected['actor'][0]}"] for item in items]
+    assert scores[0] == 100 and scores[-1] is None
+    for item in items:
+        for kind, keys in selected.items():
+            for key in keys:
+                expected_score = 100 if key in memberships[item["key"]][kind] else None
+                assert item["percentage_match"][f"{kind}:{key}"] == expected_score
+        assert all(isinstance(item["percentage_match"][column], (int, float)) for column in columns)
+
+    invalid = client.get(url, params={**params, "sort_by": "percentage_match", "sort_filter": "genre:unselected"})
+    assert invalid.status_code == 422
+
+
+def test_super_search_ratings(client: TestClient, db: Session):
+    url = "/api/movies/super-search/"
+    rating = db.scalars(sa.select(m.Rating).order_by(m.Rating.rating.desc())).first()
+    assert rating is not None
+    for comparison in (True, False):
+        params: dict[str, Any] = {"comparison": comparison, "sort_by": "my_rating", "user_uuid": rating.user.uuid}
+        item = client.get(url, params=params).json()["items"][0]
+        movie = db.scalar(sa.select(m.Movie).where(m.Movie.key == item["key"]))
+        assert movie is not None
+        assert item["average_rating"] == movie.average_rating
+        assert item["my_rating"] == rating.rating
+        assert "rating" not in item
+        guest = client.get(url, params={"comparison": comparison}).json()["items"]
+        assert all(row["my_rating"] is None for row in guest)
+
+
 def test_super_search_page_size(client: TestClient):
     url = "/api/movies/super-search/"
     first = client.get(url).json()
@@ -92,7 +202,7 @@ def test_super_search(client: TestClient, db: Session):
 
     response = client.get("/api/movies/super-search/", params={"genre": SEARCH_GENRE})
     assert response.status_code == status.HTTP_200_OK
-    data = s.PaginationDataOut.model_validate(response.json())
+    data = Page[s.SuperSearchMovieOut].model_validate(response.json())
     assert data
     assert len(data.items)
 
@@ -113,7 +223,7 @@ def test_super_search(client: TestClient, db: Session):
 
     response = client.get("/api/movies/super-search/", params=SEARCH_PARAMS)
     assert response.status_code == status.HTTP_200_OK
-    data = s.PaginationDataOut.model_validate(response.json())
+    data = Page[s.SuperSearchMovieOut].model_validate(response.json())
     assert data
     assert [m for m in data.items if m.key == movie.key]
 
@@ -123,7 +233,7 @@ def test_super_search(client: TestClient, db: Session):
 
     response = client.get("/api/movies/super-search/", params={"shared_universe": shared_universe.key})
     assert response.status_code == status.HTTP_200_OK
-    data = s.PaginationDataOut.model_validate(response.json())
+    data = Page[s.SuperSearchMovieOut].model_validate(response.json())
     assert data
 
     # Test visual profile search
@@ -133,7 +243,7 @@ def test_super_search(client: TestClient, db: Session):
 
     response = client.get("/api/movies/super-search/", params={"visual_profile": movie.visual_profiles[0].category.key})
     assert response.status_code == status.HTTP_200_OK
-    data = s.PaginationDataOut.model_validate(response.json())
+    data = Page[s.SuperSearchMovieOut].model_validate(response.json())
     assert data
     assert [m for m in data.items if m.key == movie.key]
 
@@ -148,7 +258,7 @@ def test_super_search(client: TestClient, db: Session):
 
     response = client.get("/api/movies/super-search/", params={"duration": SEARCH_DURATION})
     assert response.status_code == status.HTTP_200_OK
-    data = s.PaginationDataOut.model_validate(response.json())
+    data = Page[s.SuperSearchMovieOut].model_validate(response.json())
     assert data
     assert len(data.items) == MOVIES_COUNT
 
@@ -167,7 +277,7 @@ def test_super_search(client: TestClient, db: Session):
         "/api/movies/super-search/", params={"rating": SEARCH_RATING, "visual_effects": VISUAL_EFFECTS}
     )
     assert response.status_code == status.HTTP_200_OK
-    data = s.PaginationDataOut.model_validate(response.json())
+    data = Page[s.SuperSearchMovieOut].model_validate(response.json())
     assert data
     assert len(data.items) == MOVIES_COUNT
 
@@ -177,17 +287,18 @@ def test_super_search(client: TestClient, db: Session):
     # Excluding it should remove the movie from the results
     response = client.get("/api/movies/super-search/", params={"genre": "drama(10,100)"})
     assert response.status_code == status.HTTP_200_OK
-    all_drama = s.PaginationDataOut.model_validate(response.json())
+    all_drama = Page[s.SuperSearchMovieOut].model_validate(response.json())
     assert all_drama
 
     response = client.get(
         "/api/movies/super-search/", params={"genre": "drama(10,100)", "exclude_specification": "prison"}
     )
     assert response.status_code == status.HTTP_200_OK
-    drama_no_prison = s.PaginationDataOut.model_validate(response.json())
+    drama_no_prison = Page[s.SuperSearchMovieOut].model_validate(response.json())
     assert drama_no_prison
 
     # Excluding a specification must reduce (or equal) the result count
+    assert drama_no_prison.total is not None and all_drama.total is not None
     assert drama_no_prison.total <= all_drama.total
     # The Shawshank Redemption (has "prison" spec) must not appear in the excluded results
     assert not any(item.key == "the-shawshank-redemption" for item in drama_no_prison.items)
@@ -198,15 +309,16 @@ def test_super_search(client: TestClient, db: Session):
     # Excluding it should remove the movie from the drama results
     response = client.get("/api/movies/super-search/", params={"genre": "drama(10,100)"})
     assert response.status_code == status.HTTP_200_OK
-    all_drama_for_genre = s.PaginationDataOut.model_validate(response.json())
+    all_drama_for_genre = Page[s.SuperSearchMovieOut].model_validate(response.json())
     assert all_drama_for_genre
     assert any(item.key == "the-shawshank-redemption" for item in all_drama_for_genre.items)
 
     response = client.get("/api/movies/super-search/", params={"genre": "drama(10,100)", "exclude_genre": "crime"})
     assert response.status_code == status.HTTP_200_OK
-    drama_no_crime = s.PaginationDataOut.model_validate(response.json())
+    drama_no_crime = Page[s.SuperSearchMovieOut].model_validate(response.json())
     assert drama_no_crime
 
+    assert drama_no_crime.total is not None and all_drama_for_genre.total is not None
     assert drama_no_crime.total <= all_drama_for_genre.total
     assert not any(item.key == "the-shawshank-redemption" for item in drama_no_crime.items)
 
@@ -216,7 +328,7 @@ def test_super_search(client: TestClient, db: Session):
     # Excluding it should remove the movie from the action results
     response = client.get("/api/movies/super-search/", params={"genre": "action(10,100)"})
     assert response.status_code == status.HTTP_200_OK
-    all_action = s.PaginationDataOut.model_validate(response.json())
+    all_action = Page[s.SuperSearchMovieOut].model_validate(response.json())
     assert all_action
     assert any(item.key == "batman-begins" for item in all_action.items)
 
@@ -224,9 +336,10 @@ def test_super_search(client: TestClient, db: Session):
         "/api/movies/super-search/", params={"genre": "action(10,100)", "exclude_subgenre": "superhero"}
     )
     assert response.status_code == status.HTTP_200_OK
-    action_no_superhero = s.PaginationDataOut.model_validate(response.json())
+    action_no_superhero = Page[s.SuperSearchMovieOut].model_validate(response.json())
     assert action_no_superhero
 
+    assert action_no_superhero.total is not None and all_action.total is not None
     assert action_no_superhero.total <= all_action.total
     assert not any(item.key == "batman-begins" for item in action_no_superhero.items)
 
@@ -239,9 +352,10 @@ def test_super_search(client: TestClient, db: Session):
         params={"genre": "drama(10,100)", "exclude_keyword": "friendship-character-chemistry"},
     )
     assert response.status_code == status.HTTP_200_OK
-    drama_no_friendship = s.PaginationDataOut.model_validate(response.json())
+    drama_no_friendship = Page[s.SuperSearchMovieOut].model_validate(response.json())
     assert drama_no_friendship
 
+    assert drama_no_friendship.total is not None and all_drama.total is not None
     assert drama_no_friendship.total <= all_drama.total
     assert not any(item.key == "the-shawshank-redemption" for item in drama_no_friendship.items)
 
@@ -253,9 +367,10 @@ def test_super_search(client: TestClient, db: Session):
         "/api/movies/super-search/", params={"genre": "drama(10,100)", "exclude_action_time": "20th-century"}
     )
     assert response.status_code == status.HTTP_200_OK
-    drama_no_20th = s.PaginationDataOut.model_validate(response.json())
+    drama_no_20th = Page[s.SuperSearchMovieOut].model_validate(response.json())
     assert drama_no_20th
 
+    assert drama_no_20th.total is not None and all_drama.total is not None
     assert drama_no_20th.total <= all_drama.total
     assert not any(item.key == "the-shawshank-redemption" for item in drama_no_20th.items)
 

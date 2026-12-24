@@ -5,6 +5,38 @@ from sqlalchemy.orm import Session
 from api.utils import extract_values, extract_word, string_to_number_list
 
 
+def comparison_columns(
+    genre: list[str],
+    subgenre: list[str],
+    specification: list[str],
+    keyword: list[str],
+    action_time: list[str],
+) -> dict[str, sa.ColumnElement[float]]:
+    """Build SQL scores shared by comparison sorting and display.
+
+    For example, genre=action(50,100) adds genre:action. A movie included by
+    another filter retains its actual score even below 50, or zero if unlinked.
+    """
+    columns: dict[str, sa.ColumnElement[float]] = {}
+    for kind, values, links, model in (
+        ("genre", genre, m.movie_genres, m.Genre),
+        ("subgenre", subgenre, m.movie_subgenres, m.Subgenre),
+        ("specification", specification, m.movie_specifications, m.Specification),
+        ("keyword", keyword, m.movie_keywords, m.Keyword),
+        ("action_time", action_time, m.movie_action_times, m.ActionTime),
+    ):
+        for key in extract_word(values):
+            score = (
+                sa.select(links.c.percentage_match)
+                .join(model, links.c[f"{kind}_id"] == model.id)
+                .where(links.c.movie_id == m.Movie.id, model.key == key)
+                .correlate(m.Movie)
+                .scalar_subquery()
+            )
+            columns[f"{kind}:{key}"] = sa.func.coalesce(score, 0.0)
+    return columns
+
+
 def get_rating_query_conditions(
     rating: str | None,
     visual_effects: str | None,

@@ -1,7 +1,7 @@
 import json
 from datetime import datetime
 from random import randint
-from typing import Annotated, Sequence
+from typing import Annotated, Any, Literal, Sequence
 
 from fastapi_pagination import Page, Params
 from fastapi_pagination.customization import CustomizedPage, UseParamsFields
@@ -68,6 +68,7 @@ from api.controllers.audit_log import (
 )
 from api.controllers.movie_filters import get_filters, get_genre_filters, get_people_filters
 from api.controllers.super_search import (
+    comparison_columns,
     get_duration_query_conditions,
     get_exclude_action_time_conditions,
     get_exclude_genre_conditions,
@@ -175,7 +176,7 @@ def get_movie(
 
 
 SuperSearchPage = CustomizedPage[
-    Page[s.MoviePreviewOut],
+    Page[s.SuperSearchMovieOut],
     UseParamsFields(size=Query(12, ge=1, le=100, description="Movies per page")),
 ]
 
@@ -215,7 +216,9 @@ def super_search_movies(
     animation_cartoon: str | None = None,
     exact_match: Annotated[bool, Query()] = False,
     inner_exact_match: Annotated[bool, Query()] = False,
-    sort_by: s.SortBy = s.SortBy.RATED_AT,
+    comparison: bool = Query(False, description="Include selected filter percentages"),
+    sort_filter: str | None = Query(None, description="Selected comparison column, e.g. genre:action"),
+    sort_by: s.SortBy | Literal["title", "duration", "percentage_match", "my_rating"] = s.SortBy.RATED_AT,
     sort_order: s.SortOrder = s.SortOrder.DESC,
     lang: s.Language = s.Language.UK,
     current_user: m.User = Depends(get_current_user),
@@ -223,7 +226,15 @@ def super_search_movies(
 ):
     """Search movies. To show more results, request page=1 with a larger size, e.g. size=24."""
 
-    query = sa.select(m.Movie).options(selectinload(m.Movie.translations), selectinload(m.Movie.ratings))
+    my_rating = (
+        sa.select(m.Rating.rating)
+        .where(m.Rating.movie_id == m.Movie.id, m.Rating.user_id == current_user.id)
+        .limit(1)
+        .scalar_subquery()
+        if current_user
+        else sa.cast(sa.null(), sa.Float)
+    )
+    query = sa.select(m.Movie, my_rating).options(selectinload(m.Movie.translations))
 
     logical_op = sa.and_ if exact_match else sa.or_
     inner_logical_op = sa.and_ if inner_exact_match else sa.or_
@@ -271,10 +282,9 @@ def super_search_movies(
         filter_conditions.append(inner_logical_op(*char_conditions))
 
     # SHARED UNIVERSE
-    if shared_universe:
-        su_conditions = get_shared_universe_query_conditions(shared_universe, db)
-        if su_conditions:
-            filter_conditions.append(inner_logical_op(*su_conditions))
+    su_conditions = get_shared_universe_query_conditions(shared_universe, db)
+    if su_conditions:
+        filter_conditions.append(inner_logical_op(*su_conditions))
 
     # VISUAL PROFILE
     if visual_profile:
@@ -360,25 +370,62 @@ def super_search_movies(
             )
         )
 
-    is_reverse = sort_order == s.SortOrder.DESC
-    if sort_by == s.SortBy.RELEASE_DATE:
-        release_date = m.Movie.release_date.desc() if is_reverse else m.Movie.release_date.asc()
-        query = query.order_by(release_date)
-    elif sort_by == s.SortBy.RANDOM:
-        query = query.order_by(sa.func.random())
-    elif sort_by == s.SortBy.RATING:
-        average_rating = m.Movie.average_rating.desc() if is_reverse else m.Movie.average_rating.asc()
-        query = query.order_by(average_rating)
-    elif sort_by == s.SortBy.RATINGS_COUNT:
-        ratings_count = m.Movie.ratings_count.desc() if is_reverse else m.Movie.ratings_count.asc()
-        query = query.order_by(ratings_count)
-    else:
-        by_id = m.Movie.id.desc() if is_reverse else m.Movie.id.asc()
-        query = query.order_by(by_id)
+    columns = {}
+    if comparison:
+        columns = comparison_columns(genre, subgenre, specification, keyword, action_time)
+        for kind, keys, conditions in (
+            ("actor", actor, actor_conditions),
+            ("director", director, director_conditions),
+            ("character", character, char_conditions),
+            ("shared_universe", shared_universe, su_conditions),
+        ):
+            for key, condition in zip(keys, conditions, strict=True):
+                columns[f"{kind}:{key}"] = sa.case((condition, 100.0))
+        for key in visual_profile:
+            matches = m.Movie.visual_profiles.any(m.VisualProfile.category.has(m.VisualProfileCategory.key == key))
+            columns[f"visual_profile:{key}"] = sa.case((matches, 100.0))
+    if columns:
+        query = query.add_columns(*columns.values())
 
-    def movie_to_custom_schema(movies: Sequence[m.Movie]) -> Sequence[s.MoviePreviewOut]:
+    order: sa.SQLColumnExpression[Any]
+    if sort_by == "percentage_match":
+        if not sort_filter or sort_filter not in columns:
+            raise HTTPException(
+                status_code=422,
+                detail="Percentage sorting requires comparison=true and a selected sort_filter such as genre:action",
+            )
+        order = sa.func.coalesce(columns[sort_filter], 0.0)
+    elif sort_by == "title":
+        translation = m.MovieTranslation
+        order = (
+            sa.select(sa.func.lower(translation.title))
+            .where(translation.movie_id == m.Movie.id)
+            .order_by((translation.language == lang.value).desc(), translation.id)
+            .limit(1)
+            .scalar_subquery()
+        )
+    elif sort_by == "my_rating":
+        order = my_rating
+    elif sort_by == "duration":
+        order = m.Movie.duration
+    elif sort_by == s.SortBy.RELEASE_DATE:
+        order = m.Movie.release_date
+    elif sort_by == s.SortBy.RANDOM:
+        order = sa.func.random()
+    elif sort_by == s.SortBy.RATING:
+        order = m.Movie.average_rating
+    elif sort_by == s.SortBy.RATINGS_COUNT:
+        order = m.Movie.ratings_count
+    else:
+        order = m.Movie.id
+
+    ordering = order.desc() if sort_order == s.SortOrder.DESC else order.asc()
+    query = query.order_by(ordering.nulls_last() if sort_by == "my_rating" else ordering, m.Movie.id)
+
+    def movie_to_custom_schema(rows: Sequence[sa.Row]) -> Sequence[s.SuperSearchMovieOut]:
         return [
-            s.MoviePreviewOut(
+            s.SuperSearchMovieOut(
+                percentage_match=dict(zip(columns, scores, strict=True)),
                 key=movie.key,
                 title=movie.get_title(lang),
                 poster=movie.poster,
@@ -387,14 +434,13 @@ def super_search_movies(
                 release_date=movie.release_date if movie.release_date else datetime.now(),
                 duration=movie.formatted_duration(lang.value),
                 main_genre="",
-                rating=next((t.rating for t in movie.ratings if t.user_id == current_user.id), 0.0)
-                if current_user
-                else 0.0,
+                average_rating=movie.average_rating,
+                my_rating=personal_rating,
             )
-            for movie in movies
+            for movie, personal_rating, *scores in rows
         ]
 
-    return paginate(db, query, transformer=movie_to_custom_schema)
+    return paginate(db, query, unwrap_mode="no-unwrap", transformer=movie_to_custom_schema)
 
 
 @movie_router.get(
