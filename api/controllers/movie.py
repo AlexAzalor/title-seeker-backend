@@ -7,6 +7,71 @@ from fastapi import HTTPException, status
 from app.logger import log
 
 
+def _profile_criteria(profile: m.VisualProfile, lang: s.Language) -> list[s.VisualProfileCriterionData]:
+    """Keep the radar axes in the same order on previews and details. Example: _profile_criteria(profile, s.Language.EN)."""
+    return [
+        s.VisualProfileCriterionData(
+            key=title_rating.criterion.key,
+            name=title_rating.criterion.get_name(lang),
+            description=title_rating.criterion.get_description(lang),
+            rating=title_rating.rating,
+        )
+        for title_rating in sorted(profile.ratings, key=lambda x: x.order)
+    ]
+
+
+def movie_focus_preview(db: Session, movie_key: str, lang: s.Language) -> s.MovieFocusPreviewOut:
+    """Read the public, localized fields absent from Super Search results without logging a visit.
+
+    Include the first four distinct cast members in billing order and only the owner's radar scores.
+    Missing profiles return an empty series. Example: movie_focus_preview(db, "the-matrix", s.Language.EN).
+    """
+    movie = db.scalar(
+        sa.select(m.Movie)
+        .where(m.Movie.key == movie_key)
+        .options(
+            selectinload(m.Movie.translations),
+            selectinload(m.Movie.directors).joinedload(m.Director.translations),
+        )
+    )
+    if not movie:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Movie not found")
+
+    genres = db.scalars(
+        sa.select(m.Genre)
+        .join(m.movie_genres)
+        .where(m.movie_genres.c.movie_id == movie.id)
+        .order_by(m.movie_genres.c.percentage_match.desc(), m.Genre.id)
+        .options(selectinload(m.Genre.translations))
+    )
+    cast = db.scalars(
+        sa.select(m.Actor)
+        .join(m.MovieActorCharacter)
+        .where(m.MovieActorCharacter.movie_id == movie.id)
+        .group_by(m.Actor.id)
+        .order_by(sa.func.min(m.MovieActorCharacter.order), m.Actor.id)
+        .limit(4)
+        .options(selectinload(m.Actor.translations))
+    )
+    profile = db.scalar(
+        sa.select(m.VisualProfile)
+        .join(m.VisualProfile.user)
+        .where(m.VisualProfile.movie_id == movie.id, m.User.role == s.UserRole.OWNER.value)
+        .options(
+            selectinload(m.VisualProfile.ratings)
+            .joinedload(m.VisualProfileRating.criterion)
+            .joinedload(m.VisualProfileCategoryCriterion.translations)
+        )
+    )
+    return s.MovieFocusPreviewOut(
+        description=movie.get_description(lang),
+        genres=[genre.get_name(lang) for genre in genres],
+        directors=[director.full_name(lang) for director in movie.directors],
+        actors=[actor.full_name(lang) for actor in cast],
+        criteria=_profile_criteria(profile, lang) if profile else [],
+    )
+
+
 def get_movie_data(movie: m.Movie, db: Session, lang: s.Language, current_user: m.User | None = None) -> s.MovieOut:
     """Get detailed movie data including visual profile, ratings, and related information."""
 
@@ -43,15 +108,7 @@ def get_movie_data(movie: m.Movie, db: Session, lang: s.Language, current_user: 
         key=visual_profile.category.key,
         name=visual_profile.category.get_name(lang),
         description=visual_profile.category.get_description(lang),
-        criteria=[
-            s.VisualProfileCriterionData(
-                key=title_rating.criterion.key,
-                name=title_rating.criterion.get_name(lang),
-                description=title_rating.criterion.get_description(lang),
-                rating=title_rating.rating,
-            )
-            for title_rating in sorted(visual_profile.ratings, key=lambda x: x.order)
-        ],
+        criteria=_profile_criteria(visual_profile, lang),
     )
 
     # For anonymous users

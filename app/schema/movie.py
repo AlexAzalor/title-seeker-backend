@@ -200,6 +200,14 @@ class MoviePreviewOut(MoviePreviewBase):
     rating: float
 
 
+class MovieFocusPreviewOut(BaseModel):
+    description: str
+    genres: list[str]
+    directors: list[str]
+    actors: list[str]
+    criteria: list[VisualProfileCriterionData]
+
+
 class SuperSearchMovieOut(MoviePreviewBase):
     average_rating: float
     my_rating: float | None

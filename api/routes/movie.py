@@ -39,6 +39,7 @@ from api.controllers.movie import (
     get_main_genres_for_movies,
     get_movie_data,
     get_ranked_similar_movies,
+    movie_focus_preview,
     movies_to_previews,
 )
 from api.controllers.tournament import get_tournament_pool, movies_details
@@ -123,6 +124,20 @@ def get_movies(
         return movies_to_previews(db, list(movies), lang, current_user)
 
     return paginate(db, base_query, params, transformer=transform_movies_to_preview)
+
+
+@movie_router.get(
+    "/preview/{movie_key}",
+    response_model=s.MovieFocusPreviewOut,
+    responses={status.HTTP_404_NOT_FOUND: {"description": "Movie not found"}},
+)
+def get_movie_focus_preview(
+    movie_key: str,
+    lang: s.Language = s.Language.UK,
+    db: Session = Depends(get_db),
+):
+    """Preview a Super Search result without recording a movie visit. Example: GET /api/movies/preview/the-matrix?lang=en."""
+    return movie_focus_preview(db, movie_key, lang)
 
 
 @movie_router.get(

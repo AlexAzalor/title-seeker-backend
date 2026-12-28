@@ -70,6 +70,40 @@ def test_get_movie(client: TestClient, db: Session, auth_simple_user: m.User, au
     assert owner_data.key == movie.key
 
 
+def test_focus_preview_is_localized_and_does_not_record_visits(client: TestClient, db: Session):
+    movie = db.scalar(sa.select(m.Movie).where(m.Movie.characters.any(), m.Movie.visual_profiles.any()))
+    assert movie
+    visits = (
+        sa.select(sa.func.count())
+        .select_from(m.AuditLog)
+        .where(m.AuditLog.event_type == "movie.visited", m.AuditLog.entity_id == movie.id)
+    )
+    assert db.scalar(visits) == 0
+    for lang in (s.Language.EN, s.Language.UK):
+        response = client.get(f"/api/movies/preview/{movie.key}", params={"lang": lang.value})
+        assert response.status_code == status.HTTP_200_OK
+        preview = s.MovieFocusPreviewOut.model_validate(response.json())
+        assert preview.description == movie.get_description(lang)
+        assert set(preview.genres) == {genre.get_name(lang) for genre in movie.genres}
+        assert preview.directors == [director.full_name(lang) for director in movie.directors]
+        actors = dict.fromkeys(
+            role.actor for role in sorted(movie.characters, key=lambda role: (role.order, role.actor_id))
+        )
+        assert preview.actors == [actor.full_name(lang) for actor in list(actors)[:4]]
+        owner_profile = next(
+            profile for profile in movie.visual_profiles if profile.user.role == s.UserRole.OWNER.value
+        )
+        assert [(item.name, item.rating) for item in preview.criteria] == [
+            (rating.criterion.get_name(lang), rating.rating)
+            for rating in sorted(owner_profile.ratings, key=lambda rating: rating.order)
+        ]
+
+    assert client.get("/api/movies/preview/unknown-movie").status_code == status.HTTP_404_NOT_FOUND
+    assert db.scalar(visits) == 0
+    assert client.get(f"/api/movies/{movie.key}").status_code == status.HTTP_200_OK
+    assert db.scalar(visits) == 1
+
+
 def test_super_search_comparison(client: TestClient, db: Session):
     url = "/api/movies/super-search/"
     params: dict[str, Any] = {"comparison": True, "lang": "en", "size": 100}
