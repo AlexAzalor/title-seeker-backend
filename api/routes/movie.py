@@ -12,6 +12,8 @@ from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Qu
 from sqlalchemy.orm import Session, selectinload
 
 from app.services.poster_colors import movie_colors
+from api.controllers.galaxy_map import explore_similar, galaxy_map
+from app.schema.galaxy_map import GalaxyMapEdge, GalaxyMapExploreIn, GalaxyMapIn, GalaxyMapOut
 from api.controllers.create_movie import (
     add_image_to_s3_bucket,
     delete_image_from_s3_bucket,
@@ -173,6 +175,23 @@ def get_movie(
         lang,
         current_user,
     )
+
+
+@movie_router.post("/galaxy-map/", response_model=GalaxyMapOut)
+def movie_galaxy_map(
+    request: GalaxyMapIn,
+    lang: s.Language = s.Language.UK,
+    current_user: m.User | None = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Load the entire filtered galaxy. Example: POST {"duration": [90, 120]}."""
+    return galaxy_map(db, request, lang, current_user)
+
+
+@movie_router.post("/galaxy-map/similar/", response_model=list[GalaxyMapEdge])
+def movie_galaxy_map_similar(request: GalaxyMapExploreIn, db: Session = Depends(get_db)):
+    """Score one film against all matches. Example: POST {"duration": [90, 120], "focus_key": "heat"}."""
+    return explore_similar(db, request)
 
 
 SuperSearchPage = CustomizedPage[
